@@ -238,6 +238,25 @@ without it a relaxation is a warning.
 Use `--systems` and `--policies` (or the Action inputs of the same name) for
 other file paths.
 
+### One policy pack for the whole org
+
+Keep the org's rules in one repository and point every workflow at it. The org
+pack is enforced on top of each repository's own `policies.yaml`, so a team can
+add rules but cannot drop the org's. It lives outside the pull request, so a
+finding it raises on code that has not changed counts as pre-existing and does
+not block unrelated work.
+
+```yaml
+      - uses: ikarydi/schemabot@main
+        with:
+          org-policies: acme/schemabot-policies/policies.yaml@main
+          org-policies-token: ${{ secrets.SCHEMABOT_POLICIES_TOKEN }}  # read access to that repo
+```
+
+On the command line: `schemabot check --org-policies path/to/policies.yaml`. A
+pack that is missing or invalid is a setup error (exit code `2`), never a
+silent pass.
+
 ## AI data inventory and evidence pack
 
 `schemabot inventory` writes the AI data inventory: every AI system with its
@@ -343,6 +362,11 @@ block unrelated pull requests.
 | `sarif-file` | | Also write SARIF for code scanning annotations. |
 | `approvals` | `true` | Read the PR's reviews to verify approval of relaxed governance. |
 | `approvals-token` | `github-token` | Token that can read approver team members (`read:org`). |
+| `org-policies` | | Org-wide policy pack as `owner/repo/path.yaml[@ref]`, enforced on top of `policies`. |
+| `org-policies-token` | `github-token` | Token that can read the org policy repository. |
+| `upload-report` | `true` | Upload the JSON report as the `schemabot-report` workflow artifact (kept 7 days, stays in GitHub). |
+
+Outputs: `exit-code`, `report` (Markdown) and `json-report`.
 
 To annotate the diff, write SARIF and upload it:
 

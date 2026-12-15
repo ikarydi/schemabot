@@ -71,6 +71,8 @@ class CheckResult:
     results: list[ContractResult] = field(default_factory=list)
     base_label: str | None = None
     head_label: str = "working tree"
+    # The org-wide policy pack that was enforced, if any: its label and content hash.
+    org_policies: dict | None = None
     explanation: str | None = None
 
     @property

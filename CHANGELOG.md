@@ -4,7 +4,35 @@ SchemaBot follows [semantic versioning](https://semver.org). The contract
 format, `ai-systems.yaml`, `policies.yaml` and the Action inputs are its public
 API.
 
-## 0.5.0 (unreleased)
+## 0.6.0 (unreleased)
+
+Hosted App groundwork: an org-wide policy pack and a report the App can read.
+
+### Added
+
+- `schemabot check` and `validate` take `--org-policies PATH` (or
+  `$SCHEMABOT_ORG_POLICIES`): an org-wide policy pack enforced on top of the
+  repository's `policies.yaml`. It applies to the base and the head alike, so
+  its findings on unchanged code are pre-existing. A missing or invalid pack
+  exits with code 2.
+- Action inputs `org-policies` (`owner/repo/path.yaml[@ref]`) and
+  `org-policies-token`.
+- Action input `upload-report` (default `true`): the JSON report is uploaded as
+  the workflow artifact `schemabot-report`. Nothing is sent outside GitHub. The
+  SchemaBot GitHub App, when installed, reads the artifact to keep history
+  across repositories.
+- Action output `json-report`.
+- The JSON report has `head` and `orgPolicies` (the pack's label and SHA-256,
+  or null).
+
+### Upgrading
+
+No changes are needed. Runs now upload a small `schemabot-report` artifact; set
+`upload-report: false` to turn that off. When the same job runs the Action more
+than once, set `upload-report: false` on all but one run, since artifact names
+must be unique within a workflow run.
+
+## 0.5.0 (2026-12-15)
 
 AI data governance, phase 4: approvals, the AI data inventory and the evidence
 pack.

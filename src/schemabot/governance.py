@@ -9,6 +9,8 @@ governance rules do not run and SchemaBot behaves as before.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from typing import Any, Literal
 
 import yaml
@@ -92,6 +94,9 @@ class PolicyPack(BaseModel):
     allowed_providers: list[AllowedProviders] = Field(default_factory=list, alias="allowedProviders")
 
     path: str = Field("", exclude=True)
+    # Set for the org-wide pack passed with --org-policies.
+    org: bool = Field(False, exclude=True)
+    sha256: str | None = Field(None, exclude=True)
 
 
 def _load(snapshot: Snapshot, path: str, model: type[BaseModel]) -> Any:
@@ -121,3 +126,22 @@ def load_manifest(snapshot: Snapshot, path: str) -> Manifest | None:
 
 def load_policies(snapshot: Snapshot, path: str) -> PolicyPack | None:
     return _load(snapshot, path, PolicyPack)
+
+
+def load_org_policies(path: str | Path) -> PolicyPack:
+    """Load the org-wide policy pack from a file outside the repository.
+
+    The pack applies in addition to the repository's own ``policies.yaml``.
+    A missing or invalid file is an error: an org that asked for its pack to be
+    enforced must not pass silently without it.
+    """
+    from .snapshot import WorkingTree
+
+    file = Path(path).resolve()
+    if not file.is_file():
+        raise ContractError(str(path), "org policy pack not found")
+    pack = _load(WorkingTree(file.parent), file.name, PolicyPack)
+    pack.path = f"org policy pack ({file.name})"
+    pack.org = True
+    pack.sha256 = hashlib.sha256(file.read_bytes()).hexdigest()
+    return pack

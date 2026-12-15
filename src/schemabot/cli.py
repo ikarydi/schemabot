@@ -43,7 +43,23 @@ def _prefix(root: Path) -> tuple[Path | None, str]:
     return top, "" if rel == "." else rel
 
 
+def _org_pack(args: argparse.Namespace):
+    """The org-wide policy pack from --org-policies; raises ContractError when it cannot be read."""
+    if not getattr(args, "org_policies", None):
+        return None
+    from .governance import load_org_policies
+
+    return load_org_policies(args.org_policies)
+
+
 def cmd_check(args: argparse.Namespace) -> int:
+    from .contract import ContractError
+
+    try:
+        org_pack = _org_pack(args)
+    except ContractError as exc:
+        print(f"schemabot: {exc}", file=sys.stderr)
+        return 2
     root = Path(args.root)
     head = WorkingTree(root)
     if not head.is_dir(args.contracts):
@@ -70,7 +86,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"schemabot: {exc}", file=sys.stderr)
             return 2
-    result = run_check(head, args.contracts, base, args.systems, args.policies, reviews)
+    result = run_check(head, args.contracts, base, args.systems, args.policies, reviews, org_pack)
 
     if args.explain:
         from .explain import explain
@@ -96,12 +112,19 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
+    from .contract import ContractError
+
+    try:
+        org_pack = _org_pack(args)
+    except ContractError as exc:
+        print(f"schemabot: {exc}", file=sys.stderr)
+        return 2
     root = Path(args.root)
     head = WorkingTree(root)
     if not head.is_dir(args.contracts):
         print(f"schemabot: contracts directory {args.contracts!r} not found under {root}", file=sys.stderr)
         return 2
-    result = run_check(head, args.contracts, None, args.systems, args.policies)
+    result = run_check(head, args.contracts, None, args.systems, args.policies, org_policies=org_pack)
     sys.stdout.write(to_text(result, args.fail_on))
     return 1 if result.fails(args.fail_on) else 0
 
@@ -269,6 +292,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser("validate", parents=[common], help="check contracts and sources at the working tree only")
     validate.set_defaults(func=cmd_validate)
+
+    for p in (check, validate):
+        p.add_argument(
+            "--org-policies",
+            metavar="PATH",
+            default=os.environ.get("SCHEMABOT_ORG_POLICIES") or None,
+            help="org-wide policy pack file, enforced in addition to --policies; "
+            "an error if it is missing or invalid (default: $SCHEMABOT_ORG_POLICIES)",
+        )
 
     lineage = sub.add_parser(
         "lineage", parents=[common], help="print which sources feed which AI systems and providers"

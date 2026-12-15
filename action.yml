@@ -45,6 +45,20 @@ inputs:
   approvals-token:
     description: Token that can read the members of approver teams (@org/team), for example one with read:org. Defaults to github-token, which usually cannot, so team approvals fall back to a warning.
     default: ""
+  org-policies:
+    description: >-
+      Org-wide policy pack, enforced in addition to the repository's policies.yaml,
+      as owner/repo/path/to/policies.yaml, optionally followed by @ref. A pack that
+      cannot be read is a setup error (exit code 2).
+    default: ""
+  org-policies-token:
+    description: Token that can read the org policy repository. Defaults to github-token, which can only read this repository and public ones.
+    default: ""
+  upload-report:
+    description: >-
+      Upload the JSON report as the workflow artifact schemabot-report. It stays in
+      GitHub; the SchemaBot GitHub App reads it from there to keep history across repositories.
+    default: "true"
   python-version:
     description: Python used to run SchemaBot.
     default: "3.12"
@@ -59,6 +73,9 @@ outputs:
   report:
     description: Path to the Markdown report.
     value: ${{ steps.check.outputs.report }}
+  json-report:
+    description: Path to the JSON report.
+    value: ${{ steps.check.outputs.json }}
 
 runs:
   using: composite
@@ -117,6 +134,32 @@ runs:
         jq -s --argjson teams "$teams" '{reviews: (add // []), teams: $teams}' "$raw" > "$out"
         echo "file=$out" >> "$GITHUB_OUTPUT"
 
+    - name: Fetch the org policy pack
+      id: org
+      if: inputs.org-policies != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.org-policies-token || inputs.github-token }}
+        SPEC: ${{ inputs.org-policies }}
+      run: |
+        src="${SPEC%@*}"
+        ref=""
+        if [ "$src" != "$SPEC" ]; then ref="${SPEC##*@}"; fi
+        owner="${src%%/*}"; rest="${src#*/}"
+        repo="${rest%%/*}"; path="${rest#*/}"
+        if [ -z "$owner" ] || [ -z "$repo" ] || [ -z "$path" ] || [ "$path" = "$rest" ]; then
+          echo "::error::org-policies must look like owner/repo/path/to/policies.yaml[@ref], got '$SPEC'"
+          exit 2
+        fi
+        out="$RUNNER_TEMP/schemabot-org-policies.yaml"
+        url="repos/$owner/$repo/contents/$path"
+        if [ -n "$ref" ]; then url="$url?ref=$ref"; fi
+        if ! gh api -H "Accept: application/vnd.github.raw" "$url" > "$out"; then
+          echo "::error::SchemaBot could not read the org policy pack $SPEC. Set org-policies-token to a token that can read $owner/$repo."
+          exit 2
+        fi
+        echo "file=$out" >> "$GITHUB_OUTPUT"
+
     - name: Check data contracts
       id: check
       shell: bash
@@ -133,18 +176,21 @@ runs:
         SARIF: ${{ inputs.sarif-file }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         REVIEWS: ${{ steps.reviews.outputs.file }}
+        ORG_POLICIES: ${{ steps.org.outputs.file }}
       run: |
         report="$RUNNER_TEMP/schemabot.md"
+        json="$RUNNER_TEMP/schemabot-report/report.json"
         base="${BASE:-$PR_BASE_SHA}"
         if [ -n "$base" ] && ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
           git fetch --no-tags --depth=1 origin "$base"
         fi
-        args=(check --root "$ROOT" --contracts "$CONTRACTS" --systems "$SYSTEMS" --policies "$POLICIES" --fail-on "$FAIL_ON" --markdown "$report")
+        args=(check --root "$ROOT" --contracts "$CONTRACTS" --systems "$SYSTEMS" --policies "$POLICIES" --fail-on "$FAIL_ON" --markdown "$report" --json "$json")
         if [ -n "$base" ]; then args+=(--base "$base"); fi
         if [ -n "$SARIF" ]; then args+=(--sarif "$SARIF"); fi
         if [ "$EXPLAIN" = "true" ]; then args+=(--explain); fi
         if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
         if [ -n "$REVIEWS" ] && [ -f "$REVIEWS" ]; then args+=(--reviews "$REVIEWS"); fi
+        if [ -n "$ORG_POLICIES" ]; then args+=(--org-policies "$ORG_POLICIES"); fi
         set +e
         schemabot "${args[@]}"
         code=$?
@@ -152,6 +198,17 @@ runs:
         if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         echo "report=$report" >> "$GITHUB_OUTPUT"
+        if [ -f "$json" ]; then echo "json=$json" >> "$GITHUB_OUTPUT"; fi
+
+    - name: Upload the report
+      if: inputs.upload-report == 'true' && steps.check.outputs.json != ''
+      continue-on-error: true  # the report is for history; never fail the check over it
+      uses: actions/upload-artifact@v6
+      with:
+        name: schemabot-report
+        path: ${{ steps.check.outputs.json }}
+        retention-days: 7
+        if-no-files-found: ignore
 
     - name: Comment on the pull request
       if: inputs.comment == 'true' && github.event.pull_request.number && steps.check.outputs.exit-code != '2'
