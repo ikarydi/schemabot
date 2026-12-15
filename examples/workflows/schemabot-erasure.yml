@@ -1,0 +1,45 @@
+# Runtime erasure test: seed a canary through your own ingestion, run your
+# deletion, and check the vector store no longer returns it.
+# Copy to .github/workflows/schemabot-erasure.yml. The SchemaBot App (Business
+# plan) can trigger it on a schedule and keep the results; a cron works too.
+name: SchemaBot erasure test
+
+on:
+  workflow_dispatch:
+    inputs:
+      contract:
+        description: Contract id to test
+        default: support-tickets
+  # schedule:
+  #   - cron: "0 3 * * 1"   # weekly, if you are not using the App
+
+permissions:
+  contents: read
+
+jobs:
+  erasure:
+    runs-on: ubuntu-latest
+    environment: erasure-test   # holds the secrets below; point it at staging first
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "schemabot[erasure] @ git+https://github.com/ikarydi/schemabot@main" -r requirements.txt
+      - name: Erasure test
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          schemabot erasure-test \
+            --contract "${{ inputs.contract || 'support-tickets' }}" \
+            --store pgvector \
+            --seed-cmd "python scripts/seed_canary.py {id}" \
+            --delete-cmd "python scripts/erase.py {id}" \
+            --json "$RUNNER_TEMP/schemabot-erasure/result.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: schemabot-erasure
+          path: ${{ runner.temp }}/schemabot-erasure/result.json
+          retention-days: 7
+          if-no-files-found: ignore

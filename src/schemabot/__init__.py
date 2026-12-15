@@ -1,3 +1,3 @@
 """SchemaBot: data contracts for RAG and ingestion pipelines, checked on every pull request."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
