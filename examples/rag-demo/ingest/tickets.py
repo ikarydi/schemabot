@@ -19,3 +19,9 @@ def index_tickets(conn, vector_store, since):
         for row in rows
     ]
     vector_store.add_documents(docs)
+
+
+def delete_ticket(conn, vector_store, ticket_id):
+    """Erase a ticket: the row, then its vectors, so it can no longer be retrieved."""
+    conn.execute("DELETE FROM public.support_tickets WHERE id = %s", (ticket_id,))
+    vector_store.delete(ids=[str(ticket_id)])

@@ -6,6 +6,7 @@ by its own CI.
 - `migrations/` creates `public.support_tickets` (SQL source).
 - `app/models.py` defines `KBArticle` (Pydantic source).
 - `ingest/` embeds tickets with LangChain and articles with the OpenAI API.
+  `delete_ticket` erases a ticket's row and its vectors.
 - `contracts/` holds one contract per source, each with a `governance` block.
 - `ai-systems.yaml` declares the one AI system (a support copilot) and its inputs.
 - `policies.yaml` forbids fine-tuning on PII and any training or eval on PHI,
@@ -39,4 +40,11 @@ Or move the embedder out of the EU, and print the lineage:
 sed -i 's/region: eu}/region: us-east-1}/' examples/rag-demo/ai-systems.yaml
 schemabot check --root examples/rag-demo --base HEAD
 schemabot lineage --root examples/rag-demo --format mermaid
+```
+
+Or erase tickets from the database but leave their vectors in the index:
+
+```bash
+sed -i '/vector_store.delete/d' examples/rag-demo/ingest/tickets.py
+schemabot check --root examples/rag-demo --base HEAD
 ```
