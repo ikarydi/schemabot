@@ -78,6 +78,24 @@ Build phases: (1) governance block, manifest, policy pack and the first rules
 and retention (v0.4.0); (4) approvals, `schemabot inventory` and `schemabot evidence` (v0.5.0);
 (5) hosted App features.
 
+## Hosted App (phase 5, December 2026)
+
+J approved the GitHub Marketplace plan on 2026-12-15. The paid GitHub App lives
+in a separate private repository. The split:
+
+- **The Action enforces.** Every check still runs in the customer's CI. The
+  Action uploads its JSON report as the `schemabot-report` workflow artifact and
+  makes no other network call.
+- **The App remembers, distributes and alerts.** On `workflow_run` it downloads
+  the artifact with its installation token and stores findings history, the
+  cross-repo inventory and approvals. It audits that each repository enforces the
+  org policy pack (`orgPolicies.sha256` in the report), sends Slack alerts and
+  schedules erasure tests through `workflow_dispatch`. It never receives source
+  code, rows or vectors.
+- **Org policy pack.** `--org-policies` / the `org-policies` input enforce one
+  pack on top of each repository's own. It is outside the pull request, so it
+  applies to base and head alike and is never a relaxation.
+
 ## Next steps after the MVP
 
 - dbt manifest and live database extractors.

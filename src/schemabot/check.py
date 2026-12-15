@@ -73,9 +73,17 @@ def _erasure_findings(snapshot: Snapshot, contract: Contract, schema: TableSchem
 
 
 def _governance(
-    snapshot: Snapshot, contracts: list[Contract], systems: str, policies: str
+    snapshot: Snapshot,
+    contracts: list[Contract],
+    systems: str,
+    policies: str,
+    org_pack: PolicyPack | None = None,
 ) -> tuple[Manifest | None, PolicyPack | None, Lineage | None, list[Finding]]:
-    """Load the manifest and policy pack and run the governance rules over them."""
+    """Load the manifest and policy pack and run the governance rules over them.
+
+    The org pack, when given, is enforced on top of the repository's own pack.
+    The returned pack is the repository's, which is what pull requests can relax.
+    """
     errors: list[Finding] = []
     manifest = pack = None
     try:
@@ -88,6 +96,12 @@ def _governance(
         errors.append(_manifest_invalid(exc))
     lineage: Lineage | None = build_lineage(snapshot, contracts, manifest) if manifest else None
     findings = errors + governance(contracts, manifest, pack) + providers(lineage, contracts, pack)
+    if org_pack is not None:
+        seen = {f.key() for f in findings}
+        for f in governance(contracts, manifest, org_pack) + providers(lineage, contracts, org_pack):
+            if f.key() not in seen:
+                seen.add(f.key())
+                findings.append(f)
     return manifest, pack, lineage, findings
 
 
@@ -107,6 +121,7 @@ def run_check(
     systems: str = "ai-systems.yaml",
     policies: str = "policies.yaml",
     reviews: Reviews | None = None,
+    org_policies: PolicyPack | None = None,
 ) -> CheckResult:
     """Check every contract in ``contracts_dir`` at ``head``, against ``base`` when given.
 
@@ -118,8 +133,13 @@ def run_check(
     pack, relative to the root; the governance rules run when the manifest exists.
     ``reviews`` are the pull request's reviews, used to verify that relaxed
     governance was approved; without them a relaxation is only a warning.
+    ``org_policies`` is the org-wide pack (see ``load_org_policies``), enforced
+    in addition to ``policies``. It lives outside the pull request, so it is
+    applied to the base and the head alike.
     """
     result = CheckResult(base_label=base.label if base else None, head_label=head.label)
+    if org_policies is not None:
+        result.org_policies = {"path": org_policies.path, "sha256": org_policies.sha256}
     head_contracts, errors = load_contracts(head, contracts_dir)
     base_contracts: dict[str, Contract] = {}
     if base is not None:
@@ -192,9 +212,9 @@ def run_check(
         )
         result.results.append(by_id[cid])
 
-    head_manifest, head_pack, lineage, gov_findings = _governance(head, head_contracts, systems, policies)
+    head_manifest, head_pack, lineage, gov_findings = _governance(head, head_contracts, systems, policies, org_policies)
     if base is not None:
-        base_manifest, base_pack, _, base_gov = _governance(base, list(base_contracts.values()), systems, policies)
+        base_manifest, base_pack, _, base_gov = _governance(base, list(base_contracts.values()), systems, policies, org_policies)
         gov_findings += systems_evolution(base_manifest, head_manifest)
         baseline = {f.key() for f in base_gov}
         for f in gov_findings:

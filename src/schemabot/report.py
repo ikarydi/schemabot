@@ -55,6 +55,8 @@ def to_markdown(result: CheckResult, threshold: Severity | None = Severity.BREAK
         lines[-1] += f" (compared with {result.base_label})."
     else:
         lines[-1] += "."
+    if result.org_policies:
+        lines[-1] += " The org-wide policy pack was enforced."
 
     if result.explanation:
         lines += ["", "### What this means", "", result.explanation.strip()]
@@ -113,6 +115,8 @@ def to_json(result: CheckResult, threshold: Severity | None = Severity.BREAKING)
         "version": __version__,
         "passed": not result.fails(threshold),
         "base": result.base_label,
+        "head": result.head_label,
+        "orgPolicies": result.org_policies,
         "counts": {s.label: result.count(s) for s in Severity},
         "contracts": [
             {
