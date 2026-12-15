@@ -48,3 +48,10 @@ Or erase tickets from the database but leave their vectors in the index:
 sed -i '/vector_store.delete/d' examples/rag-demo/ingest/tickets.py
 schemabot check --root examples/rag-demo --base HEAD
 ```
+
+Or print the AI data inventory and write an evidence pack:
+
+```bash
+schemabot inventory --root examples/rag-demo
+schemabot evidence --root examples/rag-demo --out /tmp/evidence
+```

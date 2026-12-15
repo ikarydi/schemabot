@@ -32,6 +32,9 @@ pull request ──► GitHub Actions runner (customer's repo, no SchemaBot serv
 | `governance.py` | AI systems manifest and org policy pack; models and loaders. |
 | `providers.py` | Finds model provider clients, regions and fine-tuning calls in pipeline code. |
 | `erasure.py` | Follows the declared deletion function to the vector store deletes it reaches. |
+| `approvals.py` | What counts as relaxed governance, and whether the PR's reviews include an approver. |
+| `inventory.py` | The AI data inventory: Markdown, JSON and CSV. |
+| `evidence.py` | The evidence pack: inventory, findings, change history with approvals, releases, EU AI Act and GDPR mapping. |
 | `lineage.py` | Builds the contract → AI system → provider graph; text, JSON and Mermaid output. |
 | `explain.py` | Optional Claude summary (`schemabot[llm]`). |
 | `cli.py` / `action.yml` | Entry points. |
@@ -72,7 +75,7 @@ the governance architecture doc.
 
 Build phases: (1) governance block, manifest, policy pack and the first rules
 (v0.2.0); (2) provider and region detection, lineage graph (v0.3.0); (3) erasure
-and retention (v0.4.0); (4) approvals, `schemabot inventory` and `schemabot evidence`;
+and retention (v0.4.0); (4) approvals, `schemabot inventory` and `schemabot evidence` (v0.5.0);
 (5) hosted App features.
 
 ## Next steps after the MVP

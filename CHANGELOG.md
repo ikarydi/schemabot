@@ -4,7 +4,39 @@ SchemaBot follows [semantic versioning](https://semver.org). The contract
 format, `ai-systems.yaml`, `policies.yaml` and the Action inputs are its public
 API.
 
-## 0.4.0 (unreleased)
+## 0.5.0 (unreleased)
+
+AI data governance, phase 4: approvals, the AI data inventory and the evidence
+pack.
+
+### Added
+
+- `governance-relaxed-unapproved` (breaking), `governance-relaxed-unverified`
+  (warning) and `governance-relaxed-approved` (info): a pull request that widens
+  purposes, uses, providers or residency, extends retention, drops erasure or
+  the deletion path, changes the legal basis, removes approvers, declassifies a
+  sensitive field, deletes a governed contract or weakens `policies.yaml` needs
+  an approving review from the approvers declared on the base branch.
+- `policies.yaml` accepts `approvers`.
+- `schemabot check --reviews PATH`: the pull request's reviews, as GitHub returns
+  them or with approver team members.
+- `schemabot inventory` (Markdown, JSON, CSV).
+- `schemabot evidence --out DIR`: inventory, findings, change history with pull
+  requests and approvers (`--reviews-dir`), findings at recent release tags,
+  and a mapping to EU AI Act and GDPR provisions. It is evidence for a review,
+  not a statement of compliance.
+- `schemabot approvers`: the declared approvers, used by the Action.
+- Action inputs `approvals` (default `true`) and `approvals-token`.
+
+### Upgrading
+
+No changes are needed. The Action now reads pull request reviews, which needs
+`pull-requests: read` (the default token has it unless the workflow narrows
+`permissions`). If it cannot read them, relaxed governance is a warning, as on
+the command line. Add `pull_request_review` to the workflow's triggers so an
+approval re-runs the check. Set `approvals: false` to turn the review lookup off.
+
+## 0.4.0 (2026-12-15)
 
 AI data governance, phase 3: erasure and retention.
 

@@ -5,11 +5,13 @@ from __future__ import annotations
 from .contract import Contract, ContractError, load_contracts
 from .extract import TableSchema, extract
 from .findings import CheckResult, ContractResult, Finding, Severity
-from .governance import Manifest, load_manifest, load_policies
+from .governance import Manifest, PolicyPack, load_manifest, load_policies
 from .lineage import Lineage, build_lineage
+from .approvals import Reviews
 from .erasure import trace_deletion
 from .rules import (
     RULES,
+    approvals,
     conformance,
     drift,
     embed_scope,
@@ -72,7 +74,7 @@ def _erasure_findings(snapshot: Snapshot, contract: Contract, schema: TableSchem
 
 def _governance(
     snapshot: Snapshot, contracts: list[Contract], systems: str, policies: str
-) -> tuple[Manifest | None, Lineage | None, list[Finding]]:
+) -> tuple[Manifest | None, PolicyPack | None, Lineage | None, list[Finding]]:
     """Load the manifest and policy pack and run the governance rules over them."""
     errors: list[Finding] = []
     manifest = pack = None
@@ -86,7 +88,7 @@ def _governance(
         errors.append(_manifest_invalid(exc))
     lineage: Lineage | None = build_lineage(snapshot, contracts, manifest) if manifest else None
     findings = errors + governance(contracts, manifest, pack) + providers(lineage, contracts, pack)
-    return manifest, lineage, findings
+    return manifest, pack, lineage, findings
 
 
 def _manifest_invalid(err: ContractError) -> Finding:
@@ -104,6 +106,7 @@ def run_check(
     base: Snapshot | None = None,
     systems: str = "ai-systems.yaml",
     policies: str = "policies.yaml",
+    reviews: Reviews | None = None,
 ) -> CheckResult:
     """Check every contract in ``contracts_dir`` at ``head``, against ``base`` when given.
 
@@ -113,6 +116,8 @@ def run_check(
 
     ``systems`` and ``policies`` are the AI systems manifest and the policy
     pack, relative to the root; the governance rules run when the manifest exists.
+    ``reviews`` are the pull request's reviews, used to verify that relaxed
+    governance was approved; without them a relaxation is only a warning.
     """
     result = CheckResult(base_label=base.label if base else None, head_label=head.label)
     head_contracts, errors = load_contracts(head, contracts_dir)
@@ -171,31 +176,32 @@ def run_check(
     for cid, old in base_contracts.items():
         if any(c.id == cid for c in head_contracts):
             continue
-        result.results.append(
-            ContractResult(
-                contract_id=cid,
-                contract_path=old.path,
-                status="removed",
-                findings=[
-                    Finding(
-                        rule="contract-removed",
-                        severity=RULES["contract-removed"].severity,
-                        message=f"Contract `{cid}` was deleted; its source is no longer checked.",
-                        contract=cid,
-                        file=old.path,
-                    )
-                ],
-            )
+        by_id[cid] = ContractResult(
+            contract_id=cid,
+            contract_path=old.path,
+            status="removed",
+            findings=[
+                Finding(
+                    rule="contract-removed",
+                    severity=RULES["contract-removed"].severity,
+                    message=f"Contract `{cid}` was deleted; its source is no longer checked.",
+                    contract=cid,
+                    file=old.path,
+                )
+            ],
         )
+        result.results.append(by_id[cid])
 
-    head_manifest, lineage, gov_findings = _governance(head, head_contracts, systems, policies)
+    head_manifest, head_pack, lineage, gov_findings = _governance(head, head_contracts, systems, policies)
     if base is not None:
-        base_manifest, _, base_gov = _governance(base, list(base_contracts.values()), systems, policies)
+        base_manifest, base_pack, _, base_gov = _governance(base, list(base_contracts.values()), systems, policies)
         gov_findings += systems_evolution(base_manifest, head_manifest)
         baseline = {f.key() for f in base_gov}
         for f in gov_findings:
             if f.key() in baseline:
                 f.preexisting = True
+        # Changes between base and head, so never pre-existing.
+        gov_findings += approvals(list(base_contracts.values()), head_contracts, base_pack, head_pack, reviews)
     systems_result = ContractResult(contract_id=systems, contract_path=systems, status="systems")
     for f in gov_findings:
         target = by_id.get(f.contract or "")
