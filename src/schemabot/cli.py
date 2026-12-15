@@ -1,4 +1,4 @@
-"""Command line: ``schemabot check``, ``validate``, ``lineage``, ``inventory``, ``evidence`` and ``approvers``.
+"""Command line: ``schemabot check``, ``validate``, ``lineage``, ``inventory``, ``evidence``, ``erasure-test`` and ``approvers``.
 
 Exit codes: 0 passed, 1 a finding at or above ``--fail-on``, 2 usage or setup error.
 """
@@ -237,6 +237,42 @@ def cmd_approvers(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_erasure_test(args: argparse.Namespace) -> int:
+    from .erasure_test import PgVector, Qdrant, SetupError, run_erasure_test, to_text
+
+    root = Path(args.root)
+    contracts, _ = load_contracts(WorkingTree(root), args.contracts)
+    contract = next((c for c in contracts if c.id == args.contract), None)
+    if contract is None:
+        print(f"schemabot: no contract with id {args.contract!r} under {args.contracts}", file=sys.stderr)
+        return 2
+    key = args.key or next((f.name for f in contract.fields if f.primary_key), None)
+    if not key:
+        print("schemabot: the contract has no primaryKey field; pass --key", file=sys.stderr)
+        return 2
+    try:
+        if args.store == "pgvector":
+            dsn = os.environ.get(args.dsn_env, "")
+            if not dsn:
+                raise SetupError(f"set ${args.dsn_env} to the database URL")
+            store = PgVector(dsn, key, args.table, args.metadata_column, args.count_sql)
+        else:
+            if not args.url:
+                raise SetupError("--url is required for qdrant")
+            if not args.collection:
+                raise SetupError("--collection is required for qdrant")
+            store = Qdrant(args.url, args.collection, key, os.environ.get("QDRANT_API_KEY") or None)
+    except SetupError as exc:
+        print(f"schemabot: {exc}", file=sys.stderr)
+        return 2
+    result = run_erasure_test(contract.id, store, args.seed_cmd, args.delete_cmd, args.wait, args.timeout)
+    sys.stdout.write(to_text(result))
+    _write(args.json, result.to_json())
+    if result.error:
+        return 2
+    return 0 if result.passed else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="schemabot",
@@ -325,6 +361,27 @@ def build_parser() -> argparse.ArgumentParser:
     evidence.add_argument("--releases", type=int, default=10, metavar="N", help="report findings at the last N tags (default: 10)")
     evidence.add_argument("--list-prs", action="store_true", help="print the pull requests whose reviews the pack needs, and exit")
     evidence.set_defaults(func=cmd_evidence)
+
+    et = sub.add_parser(
+        "erasure-test",
+        parents=[common],
+        help="seed a canary, run the deletion, and check the vector store no longer has it",
+    )
+    et.add_argument("--contract", required=True, help="contract id")
+    et.add_argument("--store", choices=["pgvector", "qdrant"], required=True)
+    et.add_argument("--seed-cmd", required=True, help="command that ingests a record with id {id}")
+    et.add_argument("--delete-cmd", required=True, help="command that runs the erasure for id {id}")
+    et.add_argument("--key", help="metadata key that holds the record id (default: the contract's primaryKey field)")
+    et.add_argument("--dsn-env", default="DATABASE_URL", help="pgvector: environment variable with the database URL")
+    et.add_argument("--table", default="langchain_pg_embedding", help="pgvector: table of vectors")
+    et.add_argument("--metadata-column", default="cmetadata", help="pgvector: JSONB metadata column")
+    et.add_argument("--count-sql", help="pgvector: full count query with %%(id)s, instead of --table/--metadata-column")
+    et.add_argument("--url", help="qdrant: base URL (API key from $QDRANT_API_KEY)")
+    et.add_argument("--collection", help="qdrant: collection name")
+    et.add_argument("--wait", type=float, default=2.0, help="seconds to wait after seeding and deleting (default: 2)")
+    et.add_argument("--timeout", type=int, default=300, help="seconds each command may run (default: 300)")
+    et.add_argument("--json", metavar="PATH", help="also write the result as JSON")
+    et.set_defaults(func=cmd_erasure_test)
 
     approvers = sub.add_parser("approvers", parents=[common], help="print the declared governance approvers")
     approvers.add_argument("--base", help="read them at this git revision instead of the working tree")

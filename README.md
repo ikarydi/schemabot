@@ -257,6 +257,33 @@ On the command line: `schemabot check --org-policies path/to/policies.yaml`. A
 pack that is missing or invalid is a setup error (exit code `2`), never a
 silent pass.
 
+### Runtime erasure test
+
+`erasure-path-missing` shows that the declared deletion *calls* a vector store
+delete. `schemabot erasure-test` shows that it *works*, against a real store:
+
+1. It runs your seed command with a fresh canary id, so the canary goes through
+   your own ingestion and lands in the store with your own metadata.
+2. It counts the canary's entries in the store. There must be at least one, or
+   the test proves nothing.
+3. It runs your delete command with the same id: your erasure path.
+4. It counts again. Anything left fails the test (exit code `1`).
+
+```bash
+pip install "schemabot[erasure]"
+DATABASE_URL=... schemabot erasure-test --contract support-tickets --store pgvector \
+  --seed-cmd "python scripts/seed_canary.py {id}" --delete-cmd "python scripts/erase.py {id}"
+```
+
+SchemaBot only reads the store. Seeding and deleting are your commands, run
+without a shell. `--store pgvector` counts `cmetadata->>'<key>'` in
+`langchain_pg_embedding` by default (`--table`, `--metadata-column` or
+`--count-sql` change that); `--store qdrant --url ... --collection ...` uses a
+payload filter. The key defaults to the contract's `primaryKey` field. Run it
+against staging first. If a test fails, the canary stays in the store and the
+output names it. A ready-made workflow is in
+[`examples/workflows/schemabot-erasure.yml`](examples/workflows/schemabot-erasure.yml).
+
 ## AI data inventory and evidence pack
 
 `schemabot inventory` writes the AI data inventory: every AI system with its
@@ -390,6 +417,8 @@ schemabot check --base origin/main --format markdown --fail-on reindex
 schemabot lineage --format mermaid       # which data feeds which AI system and provider
 schemabot inventory --format csv         # the AI data inventory
 schemabot evidence --out evidence/       # EU AI Act + GDPR evidence pack
+schemabot erasure-test --contract support-tickets --store pgvector \
+  --seed-cmd "python seed.py {id}" --delete-cmd "python erase.py {id}"   # runtime erasure test
 ```
 
 Exit codes: `0` passed, `1` a finding at or above `--fail-on`, `2` usage or setup error.

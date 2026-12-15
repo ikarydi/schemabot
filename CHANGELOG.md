@@ -4,7 +4,27 @@ SchemaBot follows [semantic versioning](https://semver.org). The contract
 format, `ai-systems.yaml`, `policies.yaml` and the Action inputs are its public
 API.
 
-## 0.6.0 (unreleased)
+## 0.7.0 (unreleased)
+
+The runtime erasure test.
+
+### Added
+
+- `schemabot erasure-test`: seeds a canary through the team's own seed command,
+  checks it reached the vector store, runs the team's delete command and checks
+  nothing is left. Stores: pgvector (`psycopg`, `pip install
+  "schemabot[erasure]"`) and Qdrant (HTTP). Exit codes: 0 passed, 1 the
+  deletion left entries behind, 2 the test could not run. `--json` writes the
+  result for the SchemaBot App's history.
+- `examples/workflows/schemabot-erasure.yml`, a `workflow_dispatch` workflow
+  the App can trigger on a schedule.
+- `erasure` extra.
+
+### Upgrading
+
+No changes are needed.
+
+## 0.6.0 (2026-12-15)
 
 Hosted App groundwork: an org-wide policy pack and a report the App can read.
 

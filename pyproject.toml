@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "schemabot"
-version = "0.6.0"
+version = "0.7.0"
 description = "Data contracts for RAG and ingestion pipelines, checked on every pull request."
 readme = "README.md"
 license = "Apache-2.0"
@@ -27,6 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["anthropic>=2.0"]
+erasure = ["psycopg[binary]>=3.2"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
