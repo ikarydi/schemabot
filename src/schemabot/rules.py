@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .approvals import Reviews, check_approvers, contract_relaxations, policy_relaxations
 from .contract import Contract
 from .erasure import ErasureTrace
 from .extract import TableSchema
@@ -54,6 +55,7 @@ RULES: dict[str, Rule] = {
         Rule("provider-not-allowed", B, "Data reaches a model provider the contract or policy does not allow"),
         Rule("residency-violation", B, "Data is processed in a region outside the contract's residency"),
         Rule("undeclared-training", B, "Code starts a fine-tuning job that no fine-tuning AI system declares"),
+        Rule("governance-relaxed-unapproved", B, "Governance was relaxed without a review from its approvers"),
         Rule("erasure-path-missing", B, "Erasure is required, but the deletion does not reach the vector store"),
         Rule("index-changed", R, "Embedding model, dimension or chunking changed"),
         Rule("embed-scope-changed", R, "Set of embedded fields changed"),
@@ -73,10 +75,12 @@ RULES: dict[str, Rule] = {
         Rule("provider-undeclared", W, "Code calls a model provider the AI system does not declare"),
         Rule("region-undeclared", W, "Provider region unknown, so residency cannot be checked"),
         Rule("provider-changed", W, "AI system changed its model or embedding providers"),
+        Rule("governance-relaxed-unverified", W, "Governance was relaxed, and SchemaBot could not verify an approval"),
         Rule("erasure-in-training", W, "Data that must honour erasure is used to fine-tune a model"),
         Rule("field-undeclared", I, "New source column not in the contract"),
         Rule("contract-added", I, "New contract"),
         Rule("ai-system-added", I, "New AI system"),
+        Rule("governance-relaxed-approved", I, "Governance was relaxed with an approver's review"),
     ]
 }
 
@@ -841,4 +845,55 @@ def systems_evolution(base: Manifest | None, head: Manifest | None) -> list[Find
                     hint="A new embedding provider or model needs a re-index; a new provider may need a DPA review.",
                 )
             )
+    return out
+
+
+def _approval(
+    what: str, relaxed: list[str], required: list[str], reviews: Reviews | None, contract: str | None, file: str
+) -> Finding:
+    change = f"{what} relaxes governance: " + "; ".join(relaxed) + "."
+    owners = ", ".join(f"`{a}`" for a in required)
+    if not required:
+        rule, msg = "governance-relaxed-unverified", f"{change} No `approvers` are declared on the base branch."
+        hint = "Declare `approvers` so changes like this need a privacy or data owner review."
+    elif reviews is None:
+        rule, msg = "governance-relaxed-unverified", f"{change} It needs approval from {owners}, but the PR reviews were not available."
+        hint = "Run SchemaBot in the Action on a pull request (with `pull-requests: read`), or pass `--reviews`."
+    else:
+        verdict = check_approvers(required, reviews)
+        if verdict.approved_by:
+            rule, msg = "governance-relaxed-approved", f"{change} Approved by {', '.join(verdict.approved_by)}."
+            hint = None
+        elif verdict.unresolved:
+            teams = ", ".join(f"`{t}`" for t in verdict.unresolved)
+            rule = "governance-relaxed-unverified"
+            msg = f"{change} It needs approval from {owners}, but the members of {teams} could not be read."
+            hint = "Give the Action an `approvals-token` that can read team membership (read:org)."
+        else:
+            rule, msg = "governance-relaxed-unapproved", f"{change} It needs an approving review from {owners}."
+            hint = "Ask an approver to review the pull request; SchemaBot re-checks when a review is submitted."
+    return Finding(rule=rule, severity=RULES[rule].severity, message=msg, contract=contract, file=file, hint=hint)
+
+
+def approvals(
+    base_contracts: list[Contract],
+    head_contracts: list[Contract],
+    base_policies: PolicyPack | None,
+    head_policies: PolicyPack | None,
+    reviews: Reviews | None,
+) -> list[Finding]:
+    """Relaxed governance needs a review from the approvers declared on the base branch."""
+    out: list[Finding] = []
+    heads = {c.id: c for c in head_contracts}
+    for base in base_contracts:
+        head = heads.get(base.id)
+        relaxed = contract_relaxations(base, head)
+        if relaxed:
+            gov = base.governance
+            required = list(gov.approvers) if gov else []
+            out.append(_approval(f"`{base.id}`", relaxed, required, reviews, base.id, (head or base).path))
+    relaxed = policy_relaxations(base_policies, head_policies)
+    if relaxed and base_policies is not None:
+        path = (head_policies or base_policies).path
+        out.append(_approval(f"`{path}`", relaxed, list(base_policies.approvers), reviews, None, path))
     return out

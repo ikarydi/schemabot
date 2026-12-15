@@ -199,9 +199,82 @@ A deletion declared without `erasure: true` is checked the same way.
 Shortening `retention.days` (or adding a limit) is a re-index finding, because
 vectors older than the new limit must be purged.
 
-`approvers` is recorded now and checked by an upcoming rule (approval of
-relaxed governance). Use `--systems` and `--policies` (or the Action inputs of
-the same name) for other file paths.
+### Approvals
+
+A pull request that relaxes governance needs an approving review from one of
+the contract's `approvers` (users such as `@dana`, or teams such as
+`@acme/privacy`). The approvers are read from the base branch, so a pull request
+cannot approve itself by editing the list. Relaxing means any of:
+
+- adding to `purposes`, `allowedUses`, `allowedProviders` or `residency`, or
+  emptying one of them (an empty list allows anything);
+- a longer `retention.days` or no limit, `erasure: true` turned off, or the
+  `deletion` path removed;
+- a changed `legalBasis`, removed `approvers`, or a sensitive field that loses
+  its classification;
+- deleting a contract that has a `governance` block;
+- in `policies.yaml` (which can declare its own `approvers`): turning off
+  `requireGovernance`, removing a forbidden use, or allowing more providers.
+
+In the Action, SchemaBot reads the pull request's reviews (the job needs
+`pull-requests: read`). With an approval from an approver the change is noted
+(`governance-relaxed-approved`); without one the check fails
+(`governance-relaxed-unapproved`). The default `GITHUB_TOKEN` cannot read team
+membership, so team approvers fall back to a warning
+(`governance-relaxed-unverified`) unless you pass an `approvals-token` with
+`read:org`. Run the workflow on reviews too, so an approval re-runs the check:
+
+```yaml
+on:
+  pull_request:
+  pull_request_review:
+    types: [submitted, dismissed]
+```
+
+On the command line, pass the reviews with `--reviews reviews.json` (GitHub's
+list of reviews, or `{"reviews": [...], "teams": {"acme/privacy": ["dana"]}}`);
+without it a relaxation is a warning.
+
+Use `--systems` and `--policies` (or the Action inputs of the same name) for
+other file paths.
+
+## AI data inventory and evidence pack
+
+`schemabot inventory` writes the AI data inventory: every AI system with its
+use, purpose, risk class and providers, and every dataset with its sensitive
+fields, embedded fields, purposes, legal basis, residency, retention and
+whether its deletion reaches the vector store. Use `--format markdown` (the
+default), `json` or `csv` (one row per system and dataset, ready for a record
+of processing).
+
+`schemabot evidence --out evidence/` writes an evidence pack for an EU AI Act
+or GDPR review: the inventory, every rule's result at this revision, each
+change to a contract, `ai-systems.yaml` or `policies.yaml` with its pull request
+and approvers, the findings at the last ten release tags, and a table of the
+provisions it gives evidence for and what it does not cover. It is evidence
+for a review, not a statement of compliance.
+
+SchemaBot makes no network calls, so approvals in the history come from review
+files you fetch first. In a workflow:
+
+```yaml
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0                 # the history is the record
+      - run: pip install git+https://github.com/ikarydi/schemabot
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p reviews
+          for pr in $(schemabot evidence --list-prs); do
+            gh api --paginate "repos/${{ github.repository }}/pulls/$pr/reviews" | jq -s 'add' > "reviews/$pr.json"
+          done
+          schemabot evidence --reviews-dir reviews --out evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-data-evidence
+          path: evidence/
+```
 
 ## Rules
 
@@ -225,6 +298,7 @@ the same name) for other file paths.
 | 🛑 breaking | `provider-not-allowed` | An AI system sends a contract's data to a provider outside the contract's `allowedProviders`, or the policy's allow-list for a field's classification. |
 | 🛑 breaking | `residency-violation` | A provider region (declared or in code) is outside the contract's `residency`. |
 | 🛑 breaking | `undeclared-training` | Code starts a fine-tuning job that no `use: finetune` AI system covers. |
+| 🛑 breaking | `governance-relaxed-unapproved` | Governance was relaxed and none of the base branch's `approvers` approved the pull request. |
 | 🛑 breaking | `erasure-path-missing` | A contract requires erasure and feeds an index, but declares no `deletion`, or the declared function does not exist or never deletes from a vector store. |
 | 🛑 breaking | `ai-input-missing` | An AI system lists an input that is not a contract id. |
 | 🛑 breaking | `manifest-invalid` | `ai-systems.yaml` or `policies.yaml` does not parse or validate. |
@@ -242,9 +316,11 @@ the same name) for other file paths.
 | ⚠️ warning | `risk-class-missing` | An AI system declares no `riskClass`. |
 | ⚠️ warning | `provider-undeclared` | Code calls a provider the AI system does not declare. |
 | ⚠️ warning | `region-undeclared` | A contract has `residency`, but a provider it reaches has no known region. |
+| ⚠️ warning | `governance-relaxed-unverified` | Governance was relaxed, but no approvers are declared, the reviews were not available, or an approver team's members could not be read. |
 | ⚠️ warning | `erasure-in-training` | An AI system fine-tunes on a contract that requires erasure; a trained model cannot forget a record. |
 | ⚠️ warning | `provider-changed` | An AI system's declared providers, models or regions changed. |
 | ℹ️ info | `field-undeclared` / `contract-added` / `ai-system-added` | New column not in the contract; new contract; new AI system. |
+| ℹ️ info | `governance-relaxed-approved` | Governance was relaxed with an approver's review (the finding names them). |
 
 Problems that already exist on the base branch are reported as pre-existing and
 never fail the check, so adopting SchemaBot on an imperfect codebase does not
@@ -265,6 +341,8 @@ block unrelated pull requests.
 | `anthropic-api-key` | | Used only when `explain` is true. |
 | `model` | `claude-opus-5-5` | Claude model for the summary. |
 | `sarif-file` | | Also write SARIF for code scanning annotations. |
+| `approvals` | `true` | Read the PR's reviews to verify approval of relaxed governance. |
+| `approvals-token` | `github-token` | Token that can read approver team members (`read:org`). |
 
 To annotate the diff, write SARIF and upload it:
 
@@ -285,7 +363,9 @@ pip install git+https://github.com/ikarydi/schemabot
 schemabot validate                       # contracts vs. the working tree
 schemabot check --base origin/main       # what this branch changes
 schemabot check --base origin/main --format markdown --fail-on reindex
-schemabot lineage --format mermaid         # which data feeds which AI system and provider
+schemabot lineage --format mermaid       # which data feeds which AI system and provider
+schemabot inventory --format csv         # the AI data inventory
+schemabot evidence --out evidence/       # EU AI Act + GDPR evidence pack
 ```
 
 Exit codes: `0` passed, `1` a finding at or above `--fail-on`, `2` usage or setup error.

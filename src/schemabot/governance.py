@@ -83,6 +83,8 @@ class PolicyPack(BaseModel):
 
     api_version: str = Field("v1", alias="apiVersion")
     kind: Literal["PolicyPack"] = "PolicyPack"
+    # Must approve pull requests that relax this pack (read from the base branch).
+    approvers: list[str] = Field(default_factory=list)
     # Every contract that feeds an AI system needs a governance block, not only sensitive ones.
     require_governance: bool = Field(False, alias="requireGovernance")
     forbidden_uses: list[ForbiddenUse] = Field(default_factory=list, alias="forbiddenUses")

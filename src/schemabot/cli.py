@@ -1,4 +1,4 @@
-"""Command line: ``schemabot validate`` and ``schemabot check``.
+"""Command line: ``schemabot check``, ``validate``, ``lineage``, ``inventory``, ``evidence`` and ``approvers``.
 
 Exit codes: 0 passed, 1 a finding at or above ``--fail-on``, 2 usage or setup error.
 """
@@ -61,7 +61,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"schemabot: {exc}", file=sys.stderr)
             return 2
 
-    result = run_check(head, args.contracts, base, args.systems, args.policies)
+    reviews = None
+    if args.reviews:
+        from .approvals import load_reviews
+
+        try:
+            reviews = load_reviews(args.reviews)
+        except ValueError as exc:
+            print(f"schemabot: {exc}", file=sys.stderr)
+            return 2
+    result = run_check(head, args.contracts, base, args.systems, args.policies, reviews)
 
     if args.explain:
         from .explain import explain
@@ -119,6 +128,92 @@ def cmd_lineage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_inventory(args: argparse.Namespace) -> int:
+    from . import inventory as inv
+    from .contract import ContractError
+    from .governance import load_manifest
+
+    root = Path(args.root)
+    head = WorkingTree(root)
+    if not head.is_dir(args.contracts):
+        print(f"schemabot: contracts directory {args.contracts!r} not found under {root}", file=sys.stderr)
+        return 2
+    contracts, _ = load_contracts(head, args.contracts)
+    try:
+        manifest = load_manifest(head, args.systems)
+    except ContractError as exc:
+        print(f"schemabot: {exc}", file=sys.stderr)
+        return 2
+    data = inv.build_inventory(head, contracts, manifest)
+    render = {"markdown": inv.to_markdown, "json": inv.to_json, "csv": inv.to_csv}[args.format]
+    text = render(data)
+    if args.output:
+        _write(args.output, text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def cmd_evidence(args: argparse.Namespace) -> int:
+    from .evidence import build_evidence, governed_files, history, write_evidence
+
+    root = Path(args.root)
+    head = WorkingTree(root)
+    if not head.is_dir(args.contracts):
+        print(f"schemabot: contracts directory {args.contracts!r} not found under {root}", file=sys.stderr)
+        return 2
+    if args.list_prs:
+        top, prefix = _prefix(root)
+        if top is None:
+            return 0
+        try:
+            changes = history(top, prefix, governed_files(head, args.contracts, args.systems, args.policies))
+        except SnapshotError:
+            return 0
+        for n in sorted({c.pull_request for c in changes if c.pull_request}):
+            print(n)
+        return 0
+    if not args.out:
+        print("schemabot: evidence needs --out DIR (or --list-prs)", file=sys.stderr)
+        return 2
+    ev = build_evidence(root, args.contracts, args.systems, args.policies, args.reviews_dir, args.releases)
+    for path in write_evidence(ev, args.out):
+        print(path)
+    return 0
+
+
+def cmd_approvers(args: argparse.Namespace) -> int:
+    """Print every approver the contracts and policy pack declare, one per line (for the Action)."""
+    from .contract import ContractError
+    from .governance import load_policies
+
+    root = Path(args.root)
+    snap = WorkingTree(root)
+    if args.base:
+        top, prefix = _prefix(root)
+        if top is None:
+            print("schemabot: --base needs a git repository", file=sys.stderr)
+            return 2
+        try:
+            snap = GitRevision(top, args.base, prefix)
+        except SnapshotError as exc:
+            print(f"schemabot: {exc}", file=sys.stderr)
+            return 2
+    names: set[str] = set()
+    for c in load_contracts(snap, args.contracts)[0]:
+        if c.governance:
+            names.update(c.governance.approvers)
+    try:
+        pack = load_policies(snap, args.policies)
+    except ContractError:
+        pack = None
+    if pack:
+        names.update(pack.approvers)
+    for name in sorted(names):
+        print(name)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="schemabot",
@@ -163,6 +258,12 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--json", metavar="PATH", help="also write the JSON report here")
     check.add_argument("--sarif", metavar="PATH", help="also write a SARIF report here")
     check.add_argument("--explain", action="store_true", help="add an AI-written summary (needs schemabot[llm])")
+    check.add_argument(
+        "--reviews",
+        metavar="PATH",
+        help="pull request reviews as JSON (GitHub's reviews list, or {\"reviews\": [...], \"teams\": {...}}); "
+        "used to verify that relaxed governance was approved",
+    )
     check.add_argument("--model", help="Claude model for --explain (default: $SCHEMABOT_MODEL or claude-opus-5-5)")
     check.set_defaults(func=cmd_check)
 
@@ -174,6 +275,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lineage.add_argument("--format", choices=["text", "json", "mermaid"], default="text")
     lineage.set_defaults(func=cmd_lineage)
+
+    inventory = sub.add_parser("inventory", parents=[common], help="write the AI data inventory")
+    inventory.add_argument("--format", choices=["markdown", "json", "csv"], default="markdown")
+    inventory.add_argument("--output", "-o", metavar="PATH", help="write to this file instead of stdout")
+    inventory.set_defaults(func=cmd_inventory)
+
+    evidence = sub.add_parser(
+        "evidence", parents=[common], help="write an EU AI Act and GDPR evidence pack for this revision"
+    )
+    evidence.add_argument("--out", metavar="DIR", help="directory to write the pack to")
+    evidence.add_argument(
+        "--reviews-dir",
+        metavar="DIR",
+        help="directory of <pr-number>.json review files, to show who approved each change",
+    )
+    evidence.add_argument("--releases", type=int, default=10, metavar="N", help="report findings at the last N tags (default: 10)")
+    evidence.add_argument("--list-prs", action="store_true", help="print the pull requests whose reviews the pack needs, and exit")
+    evidence.set_defaults(func=cmd_evidence)
+
+    approvers = sub.add_parser("approvers", parents=[common], help="print the declared governance approvers")
+    approvers.add_argument("--base", help="read them at this git revision instead of the working tree")
+    approvers.set_defaults(func=cmd_approvers)
     return parser
 
 

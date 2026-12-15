@@ -39,6 +39,12 @@ inputs:
   sarif-file:
     description: Also write a SARIF report to this path, for github/codeql-action/upload-sarif.
     default: ""
+  approvals:
+    description: Read the pull request's reviews to check that relaxed governance was approved by its approvers. Needs pull-requests read permission.
+    default: "true"
+  approvals-token:
+    description: Token that can read the members of approver teams (@org/team), for example one with read:org. Defaults to github-token, which usually cannot, so team approvals fall back to a warning.
+    default: ""
   python-version:
     description: Python used to run SchemaBot.
     default: "3.12"
@@ -70,6 +76,47 @@ runs:
         if [ "$EXPLAIN" = "true" ]; then extra="[llm]"; fi
         python -m pip install --quiet --disable-pip-version-check "${GITHUB_ACTION_PATH}${extra}"
 
+    - name: Read pull request reviews
+      id: reviews
+      if: inputs.approvals == 'true' && github.event.pull_request.number
+      continue-on-error: true  # without reviews, relaxed governance is a warning instead
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        TEAM_TOKEN: ${{ inputs.approvals-token || inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        ROOT: ${{ inputs.root }}
+        CONTRACTS: ${{ inputs.contracts }}
+        POLICIES: ${{ inputs.policies }}
+        BASE: ${{ inputs.base }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        out="$RUNNER_TEMP/schemabot-reviews.json"
+        raw="$RUNNER_TEMP/schemabot-reviews-raw.json"
+        gh api --paginate "repos/$REPO/pulls/$PR/reviews" > "$raw"
+        base="${BASE:-$PR_BASE_SHA}"
+        if [ -n "$base" ] && ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+          git fetch --no-tags --depth=1 origin "$base"
+        fi
+        args=(approvers --root "$ROOT" --contracts "$CONTRACTS" --policies "$POLICIES")
+        if [ -n "$base" ]; then args+=(--base "$base"); fi
+        teams='{}'
+        for approver in $(schemabot "${args[@]}"); do
+          case "$approver" in
+            */*)
+              slug="${approver#@}"
+              if members=$(GH_TOKEN="$TEAM_TOKEN" gh api --paginate "orgs/${slug%%/*}/teams/${slug#*/}/members" --jq '.[].login' 2>/dev/null); then
+                teams=$(jq -c --arg k "$slug" --arg m "$members" '. + {($k): ($m | split("\n") | map(select(length > 0)))}' <<<"$teams")
+              else
+                echo "::notice::SchemaBot could not read the members of @$slug; approvals from that team are not verified."
+              fi
+              ;;
+          esac
+        done
+        jq -s --argjson teams "$teams" '{reviews: (add // []), teams: $teams}' "$raw" > "$out"
+        echo "file=$out" >> "$GITHUB_OUTPUT"
+
     - name: Check data contracts
       id: check
       shell: bash
@@ -85,6 +132,7 @@ runs:
         MODEL: ${{ inputs.model }}
         SARIF: ${{ inputs.sarif-file }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        REVIEWS: ${{ steps.reviews.outputs.file }}
       run: |
         report="$RUNNER_TEMP/schemabot.md"
         base="${BASE:-$PR_BASE_SHA}"
@@ -96,6 +144,7 @@ runs:
         if [ -n "$SARIF" ]; then args+=(--sarif "$SARIF"); fi
         if [ "$EXPLAIN" = "true" ]; then args+=(--explain); fi
         if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+        if [ -n "$REVIEWS" ] && [ -f "$REVIEWS" ]; then args+=(--reviews "$REVIEWS"); fi
         set +e
         schemabot "${args[@]}"
         code=$?
