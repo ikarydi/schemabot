@@ -7,7 +7,20 @@ from .extract import TableSchema, extract
 from .findings import CheckResult, ContractResult, Finding, Severity
 from .governance import Manifest, load_manifest, load_policies
 from .lineage import Lineage, build_lineage
-from .rules import RULES, conformance, drift, embed_scope, evolution, governance, policy, providers, systems_evolution
+from .erasure import trace_deletion
+from .rules import (
+    RULES,
+    conformance,
+    drift,
+    embed_scope,
+    erasure,
+    evolution,
+    governance,
+    policy,
+    providers,
+    systems_evolution,
+    vector_tables,
+)
 from .scan import QueryScan, scan_code, scan_query
 from .snapshot import Snapshot
 
@@ -45,7 +58,16 @@ def _state_findings(
     schema = _schema(snapshot, contract, warnings)
     findings = conformance(contract, schema, previous) + policy(contract)
     findings += _embed_findings(snapshot, contract, schema, warnings)
+    findings += _erasure_findings(snapshot, contract, schema)
     return schema, findings
+
+
+def _erasure_findings(snapshot: Snapshot, contract: Contract, schema: TableSchema | None) -> list[Finding]:
+    gov = contract.governance
+    if contract.rag is None or gov is None:
+        return []
+    trace = trace_deletion(snapshot, gov.deletion, vector_tables(contract, schema)) if gov.deletion else None
+    return erasure(contract, trace)
 
 
 def _governance(

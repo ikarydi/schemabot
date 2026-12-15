@@ -104,7 +104,7 @@ A full working example lives in [`examples/rag-demo`](examples/rag-demo).
 | `rag.filterKeys` | Fields the retriever filters on for tenant or access isolation. |
 | `rag.code` | Python files or directories to scan for embed calls. |
 | `rag.embedQuery` | The SQL that feeds the embedder, when the code is too dynamic to trace. |
-| `rag.index` | `model`, `dimension`, `chunking` (any keys). Any change requires a re-index. |
+| `rag.index` | `model`, `dimension`, `chunking` (any keys). Any change requires a re-index. `table` names the pgvector table that holds the vectors, when its name does not say so. |
 
 Types are normalized, so `text`, `varchar(255)`, `str` and `string` all match.
 
@@ -168,10 +168,40 @@ exempt from residency.
 `schemabot lineage` prints the resulting graph (contracts → AI systems →
 providers) as text, JSON or a Mermaid flowchart.
 
-`retention`, `deletion` and `approvers` are recorded now and checked by
-upcoming rules (the erasure path to the vector store, and approval of relaxed
-governance). Use `--systems`
-and `--policies` (or the Action inputs of the same name) for other file paths.
+### Erasure and retention
+
+When a contract has `retention: {erasure: true}` and a `rag` block, its
+`deletion` must name the function that erases a record
+(`path/to/file.py:function` or `path/to/file.py:Class.method`), and that
+function must reach a vector store delete. SchemaBot reads the function with
+`ast` and follows the calls it makes: helpers in the same module, methods of the
+same class, and functions imported from other files in the repository. It
+accepts:
+
+- vector store and framework deletes: `.delete(ids=...)`, `.adelete(...)`,
+  `.delete_by_id(...)`, `.delete_many(...)`, `.delete_ref_doc(...)`,
+  `.delete_nodes(...)`, `.delete_vectors(...)` and similar, on Pinecone,
+  Qdrant, Weaviate, Chroma, Milvus, LangChain and LlamaIndex stores (a plain
+  `.delete()` counts when the receiver is named like a store or index, or gets
+  `ids=`, `filter=`, `where=` and similar arguments);
+- pgvector: a `DELETE FROM` on a table whose name contains `embedding`,
+  `vector` or `chunk`, on the table set in `rag.index.table`, or on the source
+  table itself when it has a `vector` column.
+
+```python
+def delete_ticket(conn, vector_store, ticket_id):
+    conn.execute("DELETE FROM public.support_tickets WHERE id = %s", (ticket_id,))
+    vector_store.delete(ids=[str(ticket_id)])   # without this line the PR is blocked
+```
+
+This is a static check: it shows that the code path exists, not that it ran.
+A deletion declared without `erasure: true` is checked the same way.
+Shortening `retention.days` (or adding a limit) is a re-index finding, because
+vectors older than the new limit must be purged.
+
+`approvers` is recorded now and checked by an upcoming rule (approval of
+relaxed governance). Use `--systems` and `--policies` (or the Action inputs of
+the same name) for other file paths.
 
 ## Rules
 
@@ -195,11 +225,13 @@ and `--policies` (or the Action inputs of the same name) for other file paths.
 | 🛑 breaking | `provider-not-allowed` | An AI system sends a contract's data to a provider outside the contract's `allowedProviders`, or the policy's allow-list for a field's classification. |
 | 🛑 breaking | `residency-violation` | A provider region (declared or in code) is outside the contract's `residency`. |
 | 🛑 breaking | `undeclared-training` | Code starts a fine-tuning job that no `use: finetune` AI system covers. |
+| 🛑 breaking | `erasure-path-missing` | A contract requires erasure and feeds an index, but declares no `deletion`, or the declared function does not exist or never deletes from a vector store. |
 | 🛑 breaking | `ai-input-missing` | An AI system lists an input that is not a contract id. |
 | 🛑 breaking | `manifest-invalid` | `ai-systems.yaml` or `policies.yaml` does not parse or validate. |
 | 🔁 re-index | `index-changed` | Embedding model, dimension or chunking changed. |
 | 🔁 re-index | `embed-scope-changed` | The set of embedded fields changed. |
 | 🔁 re-index | `embedded-type-changed` | An embedded field changed type. |
+| 🔁 re-index | `retention-shortened` | `retention.days` got shorter or was added, so older vectors must be purged. |
 | ⚠️ warning | `embed-scope-exceeded` | Code embeds a field that is not in `rag.embed`. |
 | ⚠️ warning | `possible-pii` | A new column looks like personal data and is not classified. |
 | ⚠️ warning | `never-embed-relaxed` | A field lost its never-embed protection. |
@@ -210,6 +242,7 @@ and `--policies` (or the Action inputs of the same name) for other file paths.
 | ⚠️ warning | `risk-class-missing` | An AI system declares no `riskClass`. |
 | ⚠️ warning | `provider-undeclared` | Code calls a provider the AI system does not declare. |
 | ⚠️ warning | `region-undeclared` | A contract has `residency`, but a provider it reaches has no known region. |
+| ⚠️ warning | `erasure-in-training` | An AI system fine-tunes on a contract that requires erasure; a trained model cannot forget a record. |
 | ⚠️ warning | `provider-changed` | An AI system's declared providers, models or regions changed. |
 | ℹ️ info | `field-undeclared` / `contract-added` / `ai-system-added` | New column not in the contract; new contract; new AI system. |
 

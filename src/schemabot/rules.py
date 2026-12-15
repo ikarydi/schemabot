@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 from .contract import Contract
+from .erasure import ErasureTrace
 from .extract import TableSchema
 from .governance import AISystem, Manifest, PolicyPack
 from .lineage import Lineage, ProviderUse
@@ -53,9 +54,11 @@ RULES: dict[str, Rule] = {
         Rule("provider-not-allowed", B, "Data reaches a model provider the contract or policy does not allow"),
         Rule("residency-violation", B, "Data is processed in a region outside the contract's residency"),
         Rule("undeclared-training", B, "Code starts a fine-tuning job that no fine-tuning AI system declares"),
+        Rule("erasure-path-missing", B, "Erasure is required, but the deletion does not reach the vector store"),
         Rule("index-changed", R, "Embedding model, dimension or chunking changed"),
         Rule("embed-scope-changed", R, "Set of embedded fields changed"),
         Rule("embedded-type-changed", R, "Type of an embedded field changed"),
+        Rule("retention-shortened", R, "Retention got shorter, so older vectors must be purged"),
         Rule("embed-scope-exceeded", W, "Code embeds a field outside rag.embed"),
         Rule("never-embed-relaxed", W, "Field removed from rag.neverEmbed"),
         Rule("contract-field-removed", W, "Field removed from the contract"),
@@ -70,6 +73,7 @@ RULES: dict[str, Rule] = {
         Rule("provider-undeclared", W, "Code calls a model provider the AI system does not declare"),
         Rule("region-undeclared", W, "Provider region unknown, so residency cannot be checked"),
         Rule("provider-changed", W, "AI system changed its model or embedding providers"),
+        Rule("erasure-in-training", W, "Data that must honour erasure is used to fine-tune a model"),
         Rule("field-undeclared", I, "New source column not in the contract"),
         Rule("contract-added", I, "New contract"),
         Rule("ai-system-added", I, "New AI system"),
@@ -346,7 +350,94 @@ def evolution(base: Contract | None, head: Contract) -> list[Finding]:
                 hint="Plan a full re-index (or a dual-write to a new index) before merging.",
             )
         )
+    old_days = _retention_days(base)
+    new_days = _retention_days(head)
+    if head.rag is not None and new_days is not None and (old_days is None or new_days < old_days):
+        before = f"{old_days} days" if old_days is not None else "no limit"
+        out.append(
+            _f(
+                "retention-shortened",
+                f"Retention went from {before} to {new_days} days. Rows older than that will be deleted, "
+                f"and their vectors must be purged from the index too.",
+                head,
+                file=head.path,
+                hint="Run a one-off purge of vectors older than the new limit when this merges, "
+                "and make sure the scheduled cleanup uses the new limit.",
+            )
+        )
     return out
+
+
+def _retention_days(contract: Contract) -> int | None:
+    gov = contract.governance
+    return gov.retention.days if gov and gov.retention else None
+
+
+def vector_tables(contract: Contract, schema: TableSchema | None) -> set[str]:
+    """SQL tables whose rows hold this contract's vectors, as far as the contract and source say."""
+    tables: set[str] = set()
+    index = contract.rag.index if contract.rag else None
+    declared = (index.model_extra or {}).get("table") if index else None
+    if isinstance(declared, str):
+        tables.add(declared)
+    if schema is not None and contract.source.table and any(c.type == "vector" for c in schema.columns.values()):
+        # The vectors live in the source table itself, so deleting the row deletes them.
+        tables.add(contract.source.table)
+    return tables
+
+
+def erasure(contract: Contract, trace: ErasureTrace | None) -> list[Finding]:
+    """Does a contract that must honour erasure declare a deletion that reaches the vector store?
+
+    ``trace`` is the static trace of ``governance.deletion`` (None when no
+    deletion is declared). Only contracts with a ``rag`` block are checked:
+    those are the ones with vectors to delete.
+    """
+    gov = contract.governance
+    if contract.rag is None or gov is None:
+        return []
+    required = bool(gov.retention and gov.retention.erasure)
+    if trace is None:
+        if not required:
+            return []
+        return [
+            _f(
+                "erasure-path-missing",
+                f"`{contract.id}` requires erasure (`retention.erasure: true`) and feeds a vector index, "
+                f"but declares no `deletion`. Deleting a row would leave its vectors searchable.",
+                contract,
+                file=contract.path,
+                hint="Set `governance.deletion: path/to/file.py:function` to the code that deletes a record "
+                "and its vectors.",
+            )
+        ]
+    if trace.error:
+        return [
+            _f(
+                "erasure-path-missing",
+                f"`{contract.id}` declares `deletion: {trace.target}`, but {trace.error}.",
+                contract,
+                file=contract.path,
+                hint="Point `governance.deletion` at the function that deletes a record and its vectors.",
+            )
+        ]
+    if not trace.deletes:
+        followed = len(trace.visited)
+        via = f" (followed {followed} functions)" if followed > 1 else ""
+        return [
+            _f(
+                "erasure-path-missing",
+                f"`{trace.target}` is the declared deletion for `{contract.id}`, but it never deletes from "
+                f"a vector store{via}. Its vectors would stay searchable after a deletion.",
+                contract,
+                file=trace.file,
+                line=trace.line,
+                hint="Call the vector store's delete (for example `vector_store.delete(ids=[...])`, or "
+                "`DELETE FROM <embeddings table>` for pgvector) from this function. Set `rag.index.table` "
+                "when pgvector rows live in a table whose name does not say so.",
+            )
+        ]
+    return []
 
 
 def policy(contract: Contract) -> list[Finding]:
@@ -512,6 +603,19 @@ def governance(contracts: list[Contract], manifest: Manifest | None, policies: P
                 continue
             fed.add(cid)
             gov = contract.governance
+            if system.use == "finetune" and gov and gov.retention and gov.retention.erasure:
+                out.append(
+                    _g(
+                        "erasure-in-training",
+                        f"`{cid}` must honour erasure, but AI system `{system.id}` fine-tunes a model on it. "
+                        f"A trained model cannot forget a deleted record.",
+                        cid,
+                        system,
+                        manifest.path,
+                        hint="Record which records each training run used, and retrain without them after an "
+                        "erasure request, or train on a de-identified copy.",
+                    )
+                )
             if gov and gov.purposes and system.purpose not in gov.purposes:
                 used = f"for `{system.purpose}`" if system.purpose else "without declaring a purpose"
                 allowed = ", ".join(f"`{p}`" for p in gov.purposes)
