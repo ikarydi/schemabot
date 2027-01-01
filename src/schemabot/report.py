@@ -20,7 +20,11 @@ _ICON = {
 
 def _verdict(result: CheckResult, threshold: Severity | None) -> str:
     if result.fails(threshold):
-        return "🛑 **Blocking:** this PR breaks a data contract."
+        blocking = {f.rule.startswith("rule-input-") for f in result.new_findings if f.severity >= threshold}
+        what = {frozenset({True}): "a business rule", frozenset({False}): "a data contract"}.get(
+            frozenset(blocking), "a data contract and a business rule"
+        )
+        return f"🛑 **Blocking:** this PR breaks {what}."
     worst = result.worst()
     if worst == Severity.REINDEX:
         return "🔁 **Passes, but needs a re-index** before or right after merging."
@@ -35,8 +39,12 @@ def _summary_line(result: CheckResult) -> str:
         n = result.count(sev)
         if n:
             parts.append(f"{n} {sev.label}")
-    checked = sum(1 for r in result.results if r.status not in ("removed", "systems"))
-    return f"{checked} contract{'s' if checked != 1 else ''} checked" + (": " + ", ".join(parts) if parts else "")
+    checked = sum(1 for r in result.results if r.status not in ("removed", "systems", "register"))
+    line = f"{checked} contract{'s' if checked != 1 else ''}"
+    if result.register:
+        n = result.register["rules"]
+        line += f" and {n} business rule{'s' if n != 1 else ''}"
+    return line + " checked" + (": " + ", ".join(parts) if parts else "")
 
 
 def _location(f: Finding) -> str:
@@ -67,7 +75,7 @@ def to_markdown(result: CheckResult, threshold: Severity | None = Severity.BREAK
         old = [f for f in res.findings if f.preexisting]
         if not (new or info or old or res.warnings):
             continue
-        status = "" if res.status in ("unchanged", "checked", "systems") else f" · {res.status}"
+        status = "" if res.status in ("unchanged", "checked", "systems", "register") else f" · {res.status}"
         lines += ["", f"### `{res.contract_id}`{status}", ""]
         if new:
             lines += ["| | Rule | Finding | Where |", "|---|---|---|---|"]
@@ -117,6 +125,7 @@ def to_json(result: CheckResult, threshold: Severity | None = Severity.BREAKING)
         "base": result.base_label,
         "head": result.head_label,
         "orgPolicies": result.org_policies,
+        "register": result.register,
         "counts": {s.label: result.count(s) for s in Severity},
         "contracts": [
             {

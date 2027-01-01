@@ -35,6 +35,7 @@ pull request ──► GitHub Actions runner (customer's repo, no SchemaBot serv
 | `approvals.py` | What counts as relaxed governance, and whether the PR's reviews include an approver. |
 | `inventory.py` | The AI data inventory: Markdown, JSON and CSV. |
 | `evidence.py` | The evidence pack: inventory, findings, change history with approvals, releases, EU AI Act and GDPR mapping. |
+| `register.py` | Optional rules register: what each business rule reads (through a semantic-layer model when given), and which of those reads a pull request's migrations remove, retype or rewrite. |
 | `lineage.py` | Builds the contract → AI system → provider graph; text, JSON and Mermaid output. |
 | `explain.py` | Optional Claude summary (`schemabot[llm]`). |
 | `cli.py` / `action.yml` | Entry points. |
@@ -95,6 +96,35 @@ in a separate private repository. The split:
 - **Org policy pack.** `--org-policies` / the `org-policies` input enforce one
   pack on top of each repository's own. It is outside the pull request, so it
   applies to base and head alike and is never a relaxation.
+
+## Business rules register (January 2027)
+
+SchemaBot is also meant to work as the change gate of a larger data platform
+in which business rules, their owners and their approvals live in a rules
+register, and other tools work from the same files. It must stay a standalone
+product, so the link is a file format, not a dependency:
+
+- **Optional and read-only.** `--register` / the `register` input names a
+  folder. SchemaBot reads it, never writes it, never runs a rule, and imports
+  nothing from any other tool. Without it, nothing changes.
+- **Column impact picks the rules; it does not judge them.** Reading a changed
+  column is not the same as getting a different answer: a wider type or a new
+  row usually changes nothing. So only a removed column or table blocks (the
+  rule cannot run). A retype or a data rewrite warns and names the rule and its
+  owner, with the advice to run the affected rules on a copy of the data with
+  the change applied. That run needs the data, which SchemaBot never touches,
+  so it belongs to a pipeline step beside SchemaBot. `register-strict` blocks
+  on every hit for teams without that step.
+- **Semantic layers.** Registers whose tables are cubes of a semantic-layer
+  model are followed through the model's YAML to the physical columns, so a
+  migration on `orders.price` is matched to a rule that reads a computed
+  member built on it.
+- **Approval stays with the register.** SchemaBot reports every rule in the
+  register; whether a rule is approved, and who may approve it, is decided where
+  the rules live.
+- **The report carries it.** Findings have `decision` and `owner`; the report's
+  `register` entry records the register's hash and rule count, so a reviewer
+  can tell which version of the rules a merged change was checked against.
 
 ## Next steps after the MVP
 

@@ -45,11 +45,13 @@ class Finding:
     hint: str | None = None
     system: str | None = None  # the AI system a governance finding is about
     provider: str | None = None  # the model provider a governance finding is about
+    decision: str | None = None  # the business rule (register decision) a finding is about
+    owner: str | None = None  # who owns that business rule
     # Already present on the base branch: reported, but never fails the check.
     preexisting: bool = False
 
     def key(self) -> tuple:
-        return (self.rule, self.contract, self.field, self.system, self.provider)
+        return (self.rule, self.contract, self.field, self.system, self.provider, self.decision)
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -63,7 +65,7 @@ class ContractResult:
     contract_path: str
     findings: list[Finding] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # tool limitations, not policy findings
-    status: str = "unchanged"  # new | changed | unchanged | removed | invalid | systems
+    status: str = "unchanged"  # new | changed | unchanged | removed | invalid | systems | register
 
 
 @dataclass
@@ -73,6 +75,8 @@ class CheckResult:
     head_label: str = "working tree"
     # The org-wide policy pack that was enforced, if any: its label and content hash.
     org_policies: dict | None = None
+    # The rules register that was read, if any: its path, content hash and number of rules.
+    register: dict | None = None
     explanation: str | None = None
 
     @property
