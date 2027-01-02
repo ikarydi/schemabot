@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from .contract import Contract, ContractError, load_contracts
 from .extract import TableSchema, extract
 from .findings import CheckResult, ContractResult, Finding, Severity
@@ -25,6 +27,9 @@ from .rules import (
 )
 from .scan import QueryScan, scan_code, scan_query
 from .snapshot import Snapshot
+
+if TYPE_CHECKING:
+    from .register import Register
 
 
 def _schema(snapshot: Snapshot, contract: Contract, warnings: list[str]) -> TableSchema | None:
@@ -122,6 +127,8 @@ def run_check(
     policies: str = "policies.yaml",
     reviews: Reviews | None = None,
     org_policies: PolicyPack | None = None,
+    register: "Register | None" = None,
+    migrations: list[str] | None = None,
 ) -> CheckResult:
     """Check every contract in ``contracts_dir`` at ``head``, against ``base`` when given.
 
@@ -136,6 +143,10 @@ def run_check(
     ``org_policies`` is the org-wide pack (see ``load_org_policies``), enforced
     in addition to ``policies``. It lives outside the pull request, so it is
     applied to the base and the head alike.
+    ``register`` is a rules register (see ``register.load_register``): with a
+    base, the business rules that read a column the migrations remove, retype
+    or rewrite are reported. ``migrations`` adds SQL locations to the ones the
+    contracts name.
     """
     result = CheckResult(base_label=base.label if base else None, head_label=head.label)
     if org_policies is not None:
@@ -231,9 +242,40 @@ def run_check(
     if systems_result.findings or systems_result.warnings:
         result.results.append(systems_result)
 
+    if register is not None:
+        result.results.append(_register_result(register, head, base, head_contracts, base_contracts, migrations))
+        result.register = {"path": register.path, "sha256": register.sha256, "rules": len(register.rules)}
+
     for res in result.results:
         res.findings.sort(key=lambda f: (-f.severity, f.rule, f.field or "", f.system or ""))
     return result
+
+
+def _register_result(
+    register: "Register",
+    head: Snapshot,
+    base: Snapshot | None,
+    head_contracts: list[Contract],
+    base_contracts: dict[str, Contract],
+    migrations: list[str] | None,
+) -> ContractResult:
+    """Business rules that read something this pull request's migrations change."""
+    from .register import impact, schema_changes
+
+    res = ContractResult(contract_id="business rules", contract_path=register.path, status="register")
+    res.warnings.extend(register.warnings)
+    sql = [c for c in [*head_contracts, *base_contracts.values()] if c.source.type in ("postgres", "sql")]
+    locations = list(dict.fromkeys([*(c.source.schema_from for c in sql), *(migrations or [])]))
+    dialect = sql[0].source.dialect if sql else "postgres"
+    if base is None:
+        res.warnings.append("no base revision, so no change to compare the business rules with")
+    elif not locations:
+        res.warnings.append("no SQL migrations to compare: no contract has a SQL source and --migrations was not given")
+    else:
+        changes, notes = schema_changes(base, head, locations, dialect)
+        res.warnings.extend(notes)
+        res.findings = impact(register, changes)
+    return res
 
 
 __all__ = ["run_check", "Severity"]

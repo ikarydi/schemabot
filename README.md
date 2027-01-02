@@ -322,6 +322,36 @@ files you fetch first. In a workflow:
           path: evidence/
 ```
 
+## Business rules a change can break
+
+Contracts say what shape the data has. They do not say what the data is used
+for. If your team keeps its business rules in a **rules register** (a folder of
+files that names each rule, its owner and the tables and columns it reads),
+point SchemaBot at it and it also names the rules a pull request's migrations
+can affect:
+
+```yaml
+      - uses: ikarydi/schemabot@main
+        with:
+          register: acme/business-rules/register@main   # or a folder in this repo
+          register-token: ${{ secrets.SCHEMABOT_REGISTER_TOKEN }}
+```
+
+| Rule | Severity | When |
+|---|---|---|
+| `rule-input-removed` | 🛑 breaking | A migration drops or renames a column or table a rule reads, so the rule can no longer run. |
+| `rule-input-retyped` | ⚠️ warning | A column a rule reads changes type. |
+| `rule-input-rewritten` | ⚠️ warning | A new or edited migration updates, deletes or inserts rows a rule reads, or runs a statement SchemaBot cannot follow. |
+
+Each finding names the rule and its owner. A type change or a data fix often
+leaves every answer the same, so those warn: run the rule on a copy of the data
+with the change applied and compare before merging. `register-strict: true`
+makes them breaking instead, which blocks more harmless changes but lets none
+through unreviewed. SchemaBot only reads the register; it never runs a rule,
+and without `register` nothing changes. The format, and how cubes of a semantic
+layer are followed to their columns, are in
+[docs/rules-register.md](docs/rules-register.md).
+
 ## Rules
 
 | Severity | Rule | When |
@@ -364,6 +394,7 @@ files you fetch first. In a workflow:
 | ⚠️ warning | `region-undeclared` | A contract has `residency`, but a provider it reaches has no known region. |
 | ⚠️ warning | `governance-relaxed-unverified` | Governance was relaxed, but no approvers are declared, the reviews were not available, or an approver team's members could not be read. |
 | ⚠️ warning | `erasure-in-training` | An AI system fine-tunes on a contract that requires erasure; a trained model cannot forget a record. |
+| 🛑 breaking / ⚠️ warning | `rule-input-removed` / `rule-input-retyped`, `rule-input-rewritten` | With a rules register: a migration removes, retypes or rewrites something a business rule reads. |
 | ⚠️ warning | `provider-changed` | An AI system's declared providers, models or regions changed. |
 | ℹ️ info | `field-undeclared` / `contract-added` / `ai-system-added` | New column not in the contract; new contract; new AI system. |
 | ℹ️ info | `governance-relaxed-approved` | Governance was relaxed with an approver's review (the finding names them). |
@@ -391,6 +422,11 @@ block unrelated pull requests.
 | `approvals-token` | `github-token` | Token that can read approver team members (`read:org`). |
 | `org-policies` | | Org-wide policy pack as `owner/repo/path.yaml[@ref]`, enforced on top of `policies`. |
 | `org-policies-token` | `github-token` | Token that can read the org policy repository. |
+| `register` | | Rules register folder, relative to `root` or as `owner/repo/path[@ref]`. Empty turns the business-rule check off. |
+| `register-model` | | Semantic-layer model folder (YAML cubes), when the register's tables are cubes. |
+| `register-strict` | `false` | Make every business-rule finding breaking. |
+| `register-token` | `github-token` | Token that can read a register in another repository. |
+| `migrations` | | Extra SQL migration locations, relative to `root`, separated by spaces. |
 | `upload-report` | `true` | Upload the JSON report as the `schemabot-report` workflow artifact (kept 7 days, stays in GitHub). |
 
 Outputs: `exit-code`, `report` (Markdown) and `json-report`.
@@ -414,6 +450,7 @@ pip install git+https://github.com/ikarydi/schemabot
 schemabot validate                       # contracts vs. the working tree
 schemabot check --base origin/main       # what this branch changes
 schemabot check --base origin/main --format markdown --fail-on reindex
+schemabot check --base origin/main --register ../rules-register   # business rules a migration can break
 schemabot lineage --format mermaid       # which data feeds which AI system and provider
 schemabot inventory --format csv         # the AI data inventory
 schemabot evidence --out evidence/       # EU AI Act + GDPR evidence pack

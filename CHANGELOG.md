@@ -6,9 +6,24 @@ API.
 
 ## 0.7.0 (unreleased)
 
-The runtime erasure test.
+The runtime erasure test, and business rules a change can break.
 
 ### Added
+
+- Optional rules register: `schemabot check --register DIR` (Action input
+  `register`, a folder or `owner/repo/path[@ref]`) reads a folder of business
+  rules (`register.yml` or `register.toml`, rule tables as CSV) and reports the
+  rules that read a column the pull request's migrations remove
+  (`rule-input-removed`, breaking), retype (`rule-input-retyped`, warning) or
+  rewrite (`rule-input-rewritten`, warning). `--register-model` follows cubes of
+  a semantic-layer model to their columns; `--register-strict` makes every
+  finding breaking; `--migrations` adds SQL locations. See
+  [docs/rules-register.md](docs/rules-register.md). An unreadable register exits
+  with code 2.
+- Action inputs `register`, `register-model`, `register-strict`,
+  `register-token` and `migrations`.
+- Findings may carry `decision` and `owner`; the JSON report has `register`
+  (folder, SHA-256, number of rules, or null).
 
 - `schemabot erasure-test`: seeds a canary through the team's own seed command,
   checks it reached the vector store, runs the team's delete command and checks
@@ -22,7 +37,8 @@ The runtime erasure test.
 
 ### Upgrading
 
-No changes are needed.
+No changes are needed. Without `register`, checks and reports are unchanged
+apart from the new `register: null` in the JSON report.
 
 ## 0.6.0 (2026-12-15)
 

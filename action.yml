@@ -54,6 +54,27 @@ inputs:
   org-policies-token:
     description: Token that can read the org policy repository. Defaults to github-token, which can only read this repository and public ones.
     default: ""
+  register:
+    description: >-
+      Rules register folder (register.yml or register.toml): a path relative to root,
+      or owner/repo/path[@ref] in another repository. When set, SchemaBot names the
+      business rules that read a column this pull request's migrations remove,
+      retype or rewrite. Empty (the default) turns the check off.
+    default: ""
+  register-model:
+    description: >-
+      Semantic-layer model folder (YAML cubes), when the register's tables are cubes.
+      Relative to root, or to the register's repository when the register is remote.
+    default: ""
+  register-strict:
+    description: Make every business-rule finding breaking, not only a removed column.
+    default: "false"
+  register-token:
+    description: Token that can read a register in another repository. Defaults to github-token.
+    default: ""
+  migrations:
+    description: Extra SQL migration locations to compare, relative to root, separated by spaces.
+    default: ""
   upload-report:
     description: >-
       Upload the JSON report as the workflow artifact schemabot-report. It stays in
@@ -160,6 +181,44 @@ runs:
         fi
         echo "file=$out" >> "$GITHUB_OUTPUT"
 
+    - name: Fetch the rules register
+      id: register
+      if: inputs.register != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.register-token || inputs.github-token }}
+        SPEC: ${{ inputs.register }}
+        MODEL: ${{ inputs.register-model }}
+        ROOT: ${{ inputs.root }}
+      run: |
+        if [ -d "$ROOT/$SPEC" ]; then
+          echo "dir=$SPEC" >> "$GITHUB_OUTPUT"
+          if [ -n "$MODEL" ]; then echo "model=$MODEL" >> "$GITHUB_OUTPUT"; fi
+          exit 0
+        fi
+        src="${SPEC%@*}"
+        ref=""
+        if [ "$src" != "$SPEC" ]; then ref="${SPEC##*@}"; fi
+        owner="${src%%/*}"; rest="${src#*/}"
+        repo="${rest%%/*}"; path="${rest#*/}"
+        if [ -z "$owner" ] || [ -z "$repo" ] || [ -z "$path" ] || [ "$path" = "$rest" ]; then
+          echo "::error::register must be a folder under root or owner/repo/path[@ref], got '$SPEC'"
+          exit 2
+        fi
+        dir="$RUNNER_TEMP/schemabot-register"
+        rm -rf "$dir"
+        git init -q "$dir"
+        git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+        git -C "$dir" sparse-checkout set --no-cone "/$path/" ${MODEL:+"/$MODEL/"}
+        auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+        if ! git -C "$dir" -c http.extraheader="$auth" fetch -q --depth 1 --filter=blob:none origin "${ref:-HEAD}" \
+          || ! git -C "$dir" -c http.extraheader="$auth" checkout -q FETCH_HEAD; then
+          echo "::error::SchemaBot could not read the rules register $SPEC. Set register-token to a token that can read $owner/$repo."
+          exit 2
+        fi
+        echo "dir=$dir/$path" >> "$GITHUB_OUTPUT"
+        if [ -n "$MODEL" ]; then echo "model=$dir/$MODEL" >> "$GITHUB_OUTPUT"; fi
+
     - name: Check data contracts
       id: check
       shell: bash
@@ -177,6 +236,10 @@ runs:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         REVIEWS: ${{ steps.reviews.outputs.file }}
         ORG_POLICIES: ${{ steps.org.outputs.file }}
+        REGISTER: ${{ steps.register.outputs.dir }}
+        REGISTER_MODEL: ${{ steps.register.outputs.model }}
+        REGISTER_STRICT: ${{ inputs.register-strict }}
+        MIGRATIONS: ${{ inputs.migrations }}
       run: |
         report="$RUNNER_TEMP/schemabot.md"
         json="$RUNNER_TEMP/schemabot-report/report.json"
@@ -191,6 +254,10 @@ runs:
         if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
         if [ -n "$REVIEWS" ] && [ -f "$REVIEWS" ]; then args+=(--reviews "$REVIEWS"); fi
         if [ -n "$ORG_POLICIES" ]; then args+=(--org-policies "$ORG_POLICIES"); fi
+        if [ -n "$REGISTER" ]; then args+=(--register "$REGISTER"); fi
+        if [ -n "$REGISTER_MODEL" ]; then args+=(--register-model "$REGISTER_MODEL"); fi
+        if [ "$REGISTER_STRICT" = "true" ]; then args+=(--register-strict); fi
+        for m in $MIGRATIONS; do args+=(--migrations "$m"); done
         set +e
         schemabot "${args[@]}"
         code=$?

@@ -43,6 +43,12 @@ def _prefix(root: Path) -> tuple[Path | None, str]:
     return top, "" if rel == "." else rel
 
 
+def _under(root: Path, path: str) -> Path:
+    """A path given on the command line: absolute, or relative to --root."""
+    p = Path(path)
+    return p if p.is_absolute() else root / p
+
+
 def _org_pack(args: argparse.Namespace):
     """The org-wide policy pack from --org-policies; raises ContractError when it cannot be read."""
     if not getattr(args, "org_policies", None):
@@ -86,7 +92,21 @@ def cmd_check(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"schemabot: {exc}", file=sys.stderr)
             return 2
-    result = run_check(head, args.contracts, base, args.systems, args.policies, reviews, org_pack)
+    register = None
+    if args.register:
+        from .register import RegisterError, load_register
+
+        try:
+            register = load_register(
+                _under(root, args.register), _under(root, args.register_model) if args.register_model else None,
+                strict=args.register_strict,
+            )
+        except RegisterError as exc:
+            print(f"schemabot: {exc}", file=sys.stderr)
+            return 2
+    result = run_check(
+        head, args.contracts, base, args.systems, args.policies, reviews, org_pack, register, args.migrations
+    )
 
     if args.explain:
         from .explain import explain
@@ -324,6 +344,30 @@ def build_parser() -> argparse.ArgumentParser:
         "used to verify that relaxed governance was approved",
     )
     check.add_argument("--model", help="Claude model for --explain (default: $SCHEMABOT_MODEL or claude-opus-5-5)")
+    check.add_argument(
+        "--register",
+        metavar="DIR",
+        default=os.environ.get("SCHEMABOT_REGISTER") or None,
+        help="rules register folder (register.yml or register.toml); with --base, report the business rules "
+        "that read a column the migrations remove, retype or rewrite (default: $SCHEMABOT_REGISTER)",
+    )
+    check.add_argument(
+        "--register-model",
+        metavar="DIR",
+        default=os.environ.get("SCHEMABOT_REGISTER_MODEL") or None,
+        help="semantic-layer model folder (YAML cubes), when the register's tables are cubes",
+    )
+    check.add_argument(
+        "--register-strict",
+        action="store_true",
+        help="make every business-rule finding breaking, not only a removed column",
+    )
+    check.add_argument(
+        "--migrations",
+        metavar="PATH",
+        action="append",
+        help="SQL migrations to compare, in addition to the contracts' sources (repeatable)",
+    )
     check.set_defaults(func=cmd_check)
 
     validate = sub.add_parser("validate", parents=[common], help="check contracts and sources at the working tree only")
